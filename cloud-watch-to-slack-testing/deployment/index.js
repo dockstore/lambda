@@ -17,7 +17,6 @@
  *
  */
 
-const url = require("url");
 const https = require("https");
 const { EC2Client, DescribeInstancesCommand } = require("@aws-sdk/client-ec2");
 
@@ -27,29 +26,6 @@ const hookUrl = process.env.hookUrl;
 const defaultSlackChannel = process.env.slackChannel;
 const dockstoreEnvironment = process.env.dockstoreEnvironment;
 const snsTopicToSlackChannel = JSON.parse(process.env.snsTopicToSlackChannel);
-
-// Enumerate all the AWS instances in the current region
-// and find the one with the instance ID in question.
-// Then go through all the tags on that instance and
-// find the one with the key 'Name', whose value
-// is the name displayed on the console of the instance.
-function getInstanceNameAndSendMsgToSlack(
-  slackChannel,
-  targetInstanceId,
-  messageText,
-  processEventCallback,
-  callback
-) {
-  instanceName(targetInstanceId).then((friendlyName) => {
-    callback(
-      slackChannel,
-      messageText,
-      friendlyName,
-      targetInstanceId,
-      processEventCallback
-    );
-  });
-}
 
 /**
  * If the instanceId exists and has a tag whose key is "Name", returns that tag's value, otherwise returns null.
@@ -72,12 +48,11 @@ async function instanceName(instanceId) {
   return null;
 }
 
-function constructMsgAndSendToSlack(
+async function constructMsgAndSendToSlack(
   slackChannel,
   messageText,
   targetInstanceName,
-  targetInstanceId,
-  callback
+  targetInstanceId
 ) {
   console.info(`Found instance name:${targetInstanceName}`);
   if (targetInstanceName) {
@@ -87,40 +62,42 @@ function constructMsgAndSendToSlack(
     messageText = messageText + ` to target: ${targetInstanceId}`;
   }
 
-  sendMessageToSlack(slackChannel, messageText, callback);
+  await sendMessageToSlack(slackChannel, messageText);
 }
 
-function postMessage(message, callback) {
+// Resolves with the response from Slack
+function postMessage(message) {
   const body = JSON.stringify(message);
   console.info("body is:" + body);
-  const options = url.parse(hookUrl);
-  options.method = "POST";
-  options.headers = {
-    "Content-Type": "application/json",
-    "Content-Length": Buffer.byteLength(body),
+  const options = {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Length": Buffer.byteLength(body),
+    },
   };
 
-  const postReq = https.request(options, (res) => {
-    const chunks = [];
-    res.setEncoding("utf8");
-    res.on("data", (chunk) => chunks.push(chunk));
-    res.on("end", () => {
-      if (callback) {
-        callback({
+  return new Promise((resolve, reject) => {
+    const postReq = https.request(new URL(hookUrl), options, (res) => {
+      const chunks = [];
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => {
+        resolve({
           body: chunks.join(""),
           statusCode: res.statusCode,
           statusMessage: res.statusMessage,
         });
-      }
+      });
     });
-    return res;
+    postReq.on("error", reject);
+    postReq.write(body);
+    postReq.end();
   });
-
-  postReq.write(body);
-  postReq.end();
 }
 
-function sendMessageToSlack(slackChannel, messageText, callback) {
+// Throws if Lambda should retry
+async function sendMessageToSlack(slackChannel, messageText) {
   const slackMessage = {
     channel: slackChannel,
     text: messageText,
@@ -128,22 +105,20 @@ function sendMessageToSlack(slackChannel, messageText, callback) {
     icon_emoji: ":exclamation:",
   };
 
-  postMessage(slackMessage, (response) => {
-    if (response.statusCode < 400) {
-      console.info("Message posted successfully on Slack");
-      callback(null);
-    } else if (response.statusCode < 500) {
-      console.error(
-        `Error posting message to Slack API: ${response.statusCode} - ${response.statusMessage}`
-      );
-      callback(null); // Don't retry because the error is due to a problem with the request
-    } else {
-      // Let Lambda retry
-      callback(
-        `Server error when processing message: ${response.statusCode} - ${response.statusMessage}`
-      );
-    }
-  });
+  const response = await postMessage(slackMessage);
+  if (response.statusCode < 400) {
+    console.info("Message posted successfully on Slack");
+  } else if (response.statusCode < 500) {
+    // Don't retry because the error is due to a problem with the request
+    console.error(
+      `Error posting message to Slack API: ${response.statusCode} - ${response.statusMessage}`
+    );
+  } else {
+    // Let Lambda retry
+    throw new Error(
+      `Server error when processing message: ${response.statusCode} - ${response.statusMessage}`
+    );
+  }
 }
 
 function awsConfigMessageText(message) {
@@ -342,7 +317,7 @@ function setSlackChannelBasedOnSNSTopic(topicArn) {
   }
 }
 
-function processEvent(event, callback) {
+async function processEvent(event) {
   console.log(event);
   let message;
   let messageText;
@@ -360,26 +335,25 @@ function processEvent(event, callback) {
 
   if (addInstanceDetails(message)) {
     const targetInstanceId = message.detail.requestParameters.target;
-    getInstanceNameAndSendMsgToSlack(
+    const friendlyName = await instanceName(targetInstanceId);
+    await constructMsgAndSendToSlack(
       slackChannel,
-      targetInstanceId,
       messageText,
-      callback,
-      constructMsgAndSendToSlack
+      friendlyName,
+      targetInstanceId
     );
   } else {
-    sendMessageToSlack(slackChannel, messageText, callback);
+    await sendMessageToSlack(slackChannel, messageText);
   }
 }
 
-exports.handler = (event, context, callback) => {
+exports.handler = async (event) => {
   // This will record the event in the CloudWatch logs
   console.info(
     "cloud-watch-to-slack-testing EVENT\n" + JSON.stringify(event, null, 2)
   );
-  if (hookUrl) {
-    processEvent(event, callback);
-  } else {
-    callback("Hook URL has not been set.");
+  if (!hookUrl) {
+    throw new Error("Hook URL has not been set.");
   }
+  await processEvent(event);
 };
