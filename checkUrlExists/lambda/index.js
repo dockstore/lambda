@@ -1,8 +1,7 @@
-const Url = require("url");
 const ftp = require("basic-ftp");
 const { http, https } = require("follow-redirects");
 
-// The Node url.parse returns an object where the protocol is lower case and contains the colon at the end
+// URL protocols are lower case and end with a colon
 const SECURE_FTP_PROTOCOL = "sftp:";
 const FTP_PROTOCOL = "ftp:";
 const HTTP_PROTOCOL = "http:";
@@ -40,19 +39,19 @@ async function checkUrl(url) {
 }
 
 async function run(url) {
-  const parsedUrl = Url.parse(url);
-  const protocol = parsedUrl.protocol; // Url.parse() lower cases the protocol
+  const parsedUrl = new URL(url); // Throws on an invalid URL, which the caller turns into a false response
+  const protocol = parsedUrl.protocol; // URL lower cases the protocol
   if (FTP_PROTOCOL === protocol || SECURE_FTP_PROTOCOL === protocol) {
     const secure = SECURE_FTP_PROTOCOL === protocol;
     const ftpClient = new ftp.Client();
     try {
       let options = {
-        host: parsedUrl.host,
+        host: parsedUrl.hostname,
         secure: secure,
         ...(parsedUrl.port && { port: parsedUrl.port }),
       };
       await ftpClient.access(options);
-      const size = await ftpClient.size(parsedUrl.path);
+      const size = await ftpClient.size(parsedUrl.pathname + parsedUrl.search);
       return size > 0
         ? Promise.resolve()
         : Promise.reject("Could not get size for " + url);

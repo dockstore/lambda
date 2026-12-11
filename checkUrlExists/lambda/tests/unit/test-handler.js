@@ -39,6 +39,9 @@ describe("Tests index", function () {
     const url = "s3://bucket/objectkey"; // We don't natively support s3 URIs
     await setupTest(url, false);
   });
+  it("handles a string that is not a URL", async () => {
+    await setupTest("not a url", false);
+  });
 });
 
 async function setupTest(url, expectedMessage) {
