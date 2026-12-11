@@ -8,7 +8,7 @@ A monorepo of small, independent AWS Lambda functions used by Dockstore ("backup
 
 | Directory | Runtime | Purpose |
 |---|---|---|
-| `checkUrlExists/` | Node 22 (`lambda/index.js`) | Checks a URL (http/https/ftp/sftp) is reachable; always returns 200, body is true/false |
+| `checkUrlExists/` | Node 24 (`lambda/index.js`) | Checks a URL (http/https/ftp/sftp) is reachable; always returns 200, body is true/false |
 | `cwlpack/` | Python 3.12 (`cwl_pack_function/app.py`) | Clones a git repo with pygit2 and packs a CWL descriptor with sbpack |
 | `wdl-parsing/` | Java 21 (`WDLParsingFunction`, Maven) | Parses WDL descriptors |
 | `nextflow-parsing/` | Java 21 (`NextflowParsingFunction`, Maven) | Parses Nextflow descriptors |
@@ -18,7 +18,7 @@ A monorepo of small, independent AWS Lambda functions used by Dockstore ("backup
 
 Root (JS tooling for the Node lambdas, husky and git-secrets):
 - `npm ci` then `npm run lint` (eslint + prettier), `npm test` (jasmine)
-- Jasmine picks up `**/deployment/*.[sS]pec.js` and `**/tests/**/test-handler.js` (see `spec/support/jasmine.json`). `checkUrlExists/lambda` has its own `package.json`: run `npm --prefix checkUrlExists/lambda ci` first.
+- Jasmine picks up `**/deployment/*.[sS]pec.js` and `**/tests/**/test-handler.js` (see `spec/support/jasmine.json`). `checkUrlExists/lambda`, `upsertGitHubTag` and `cloud-watch-to-slack-testing` each have their own `package.json`: run `npm --prefix <dir> ci --ignore-scripts` for each of them first, or the specs fail with `MODULE_NOT_FOUND`. The AWS SDK clients in the last two are dev dependencies for the tests only; the deployed functions use the SDK bundled with the Lambda runtime.
 - Single Node test: `npx jasmine path/to/test-handler.js`
 - `npm run install-git-secrets` installs git-secrets; the pre-commit hook (husky) runs it. Add false positives to `.gitallowed`.
 
@@ -41,6 +41,7 @@ SAM (from each function's directory): `sam build --use-container`; invoke with `
 ## Gotchas
 
 - Lambda runtimes and CI Python/Java versions must stay aligned (the pytest 9 Dependabot bump failed because CI was on Python 3.8). When changing a runtime, update the `template.yaml`, the workflow and the dependency pins together.
+- Node 24 Lambda runtimes do not support callback-style handlers (`(event, context, callback)`) and do not wait for promises that are still pending when the handler returns. Handlers must be `async`, await all their work, and throw to ask Lambda to retry.
 - The `cwlpack` handler returns 400 when `git_url` or `descriptor_path` query parameters are missing, or when the descriptor is missing or invalid (sbpack can raise `SystemExit` on invalid CWL).
 
 ## Workflow conventions
