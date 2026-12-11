@@ -135,6 +135,97 @@ async function handleReleaseEvent(githubEventType, body, deliveryId, path) {
   handleResponse(response, "");
 }
 
+async function handleInstallationEvent(
+  githubEventType,
+  body,
+  deliveryId,
+  path
+) {
+  // The installation_repositories event contains information about both additions and removals.
+  console.log("Valid installation event ", deliveryId);
+
+  await logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
+
+  const response = await postEndpointAsync(
+    path + "workflows/github/install",
+    body,
+    deliveryId
+  );
+  const added = body.action === "added";
+  const repositories = (
+    added ? body.repositories_added : body.repositories_removed
+  ).map((repo) => repo.full_name);
+  const successMessage = `The GitHub app was successfully ${
+    added ? "installed" : "uninstalled"
+  } on repositories ${repositories}`;
+  handleResponse(response, successMessage);
+}
+
+async function handlePushEvent(githubEventType, body, deliveryId, path) {
+  /**
+   * We only handle push events, of which there are many subtypes. Unfortunately, the only way to differentiate between them is to look
+   * for expected fields. There are no enums for push events subtypes.
+   *
+   * If an event is deemed not supported, we will return a success and print a message saying the event is not supported.
+   */
+  if (
+    ["repository", "ref", "created", "deleted", "pusher"].some(
+      (str) => !(str in body)
+    )
+  ) {
+    console.log("Event is not supported");
+    return {
+      statusCode: 200,
+      body: "Currently, this lambda does not support this event type from GitHub.",
+    };
+  }
+
+  // A push has been made for some repository (ignore pushes that are deletes)
+  if (!body.deleted) {
+    console.log("Valid push event ", deliveryId);
+    await logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
+
+    const repository = body.repository.full_name;
+    const gitReference = body.ref;
+
+    const response = await postEndpointAsync(
+      path + "workflows/github/release",
+      body,
+      deliveryId
+    );
+    const successMessage =
+      "The associated entries on Dockstore for repository " +
+      repository +
+      " with version " +
+      gitReference +
+      " have been updated";
+    handleResponse(response, successMessage);
+  } else {
+    console.log("Valid push event (delete) ", deliveryId);
+    await logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
+    const repository = body.repository.full_name;
+    const gitReference = body.ref;
+    const username = body.sender.login;
+    const installationId = body.installation.id;
+
+    const response = await deleteEndpointAsync(
+      path + "workflows/github",
+      repository,
+      gitReference,
+      username,
+      installationId,
+      deliveryId
+    );
+    const successMessage =
+      "The associated versions on Dockstore for repository " +
+      repository +
+      " with version " +
+      gitReference +
+      " have been deleted";
+    handleResponse(response, successMessage);
+  }
+}
+
 // Performs an action based on the event type (action)
 // Returns normally when the event was handled or should not be retried, and throws when Lambda should retry
 async function processEvent(event) {
@@ -183,84 +274,9 @@ async function processEvent(event) {
   var githubEventType = requestBody["X-GitHub-Event"];
   // Handle installation events
   if (githubEventType === "installation_repositories") {
-    // The installation_repositories event contains information about both additions and removals.
-    console.log("Valid installation event ", deliveryId);
-
-    await logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
-
-    path += "workflows/github/install";
-    const response = await postEndpointAsync(path, body, deliveryId);
-    const added = body.action === "added";
-    const repositories = (
-      added ? body.repositories_added : body.repositories_removed
-    ).map((repo) => repo.full_name);
-    const successMessage = `The GitHub app was successfully ${
-      added ? "installed" : "uninstalled"
-    } on repositories ${repositories}`;
-    handleResponse(response, successMessage);
+    await handleInstallationEvent(githubEventType, body, deliveryId, path);
   } else if (githubEventType === "push") {
-    /**
-     * We only handle push events, of which there are many subtypes. Unfortunately, the only way to differentiate between them is to look
-     * for expected fields. There are no enums for push events subtypes.
-     *
-     * If an event is deemed not supported, we will return a success and print a message saying the event is not supported.
-     */
-    if (
-      ["repository", "ref", "created", "deleted", "pusher"].some(
-        (str) => !(str in body)
-      )
-    ) {
-      console.log("Event is not supported");
-      return {
-        statusCode: 200,
-        body: "Currently, this lambda does not support this event type from GitHub.",
-      };
-    }
-
-    // A push has been made for some repository (ignore pushes that are deletes)
-    if (!body.deleted) {
-      console.log("Valid push event ", deliveryId);
-      await logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
-
-      const repository = body.repository.full_name;
-      const gitReference = body.ref;
-
-      path += "workflows/github/release";
-
-      const response = await postEndpointAsync(path, body, deliveryId);
-      const successMessage =
-        "The associated entries on Dockstore for repository " +
-        repository +
-        " with version " +
-        gitReference +
-        " have been updated";
-      handleResponse(response, successMessage);
-    } else {
-      console.log("Valid push event (delete) ", deliveryId);
-      await logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
-      const repository = body.repository.full_name;
-      const gitReference = body.ref;
-      const username = body.sender.login;
-      const installationId = body.installation.id;
-
-      path += "workflows/github";
-
-      const response = await deleteEndpointAsync(
-        path,
-        repository,
-        gitReference,
-        username,
-        installationId,
-        deliveryId
-      );
-      const successMessage =
-        "The associated versions on Dockstore for repository " +
-        repository +
-        " with version " +
-        gitReference +
-        " have been deleted";
-      handleResponse(response, successMessage);
-    }
+    return handlePushEvent(githubEventType, body, deliveryId, path);
   } else if (githubEventType === "release") {
     await handleReleaseEvent(githubEventType, body, deliveryId, path);
   } else {
