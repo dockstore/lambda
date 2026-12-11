@@ -120,17 +120,24 @@ function deleteEndpoint(
   req.end();
 }
 
-function handleReleaseEvent(githubEventType, body, deliveryId, path, callback) {
+// Node 24 Lambda runtimes only support async handlers, so wait for the callback-style requests
+function toPromise(request) {
+  return (...args) => new Promise((resolve) => request(...args, resolve));
+}
+const postEndpointAsync = toPromise(postEndpoint);
+const deleteEndpointAsync = toPromise(deleteEndpoint);
+
+async function handleReleaseEvent(githubEventType, body, deliveryId, path) {
   console.log("Valid release event ", deliveryId);
   const fullPath = path + "workflows/github/taggedrelease";
-  logPayloadToS3(githubEventType, body, deliveryId);
-  postEndpoint(fullPath, body, deliveryId, (response) => {
-    handleCallback(response, "", callback);
-  });
+  await logPayloadToS3(githubEventType, body, deliveryId);
+  const response = await postEndpointAsync(fullPath, body, deliveryId);
+  handleResponse(response, "");
 }
 
 // Performs an action based on the event type (action)
-function processEvent(event, callback) {
+// Returns normally when the event was handled or should not be retried, and throws when Lambda should retry
+async function processEvent(event) {
   // Usually returns array of records, however it is fixed to only return 1 record
   console.log(JSON.stringify(event));
   var loneEvent = event.Records[0];
@@ -150,11 +157,10 @@ function processEvent(event, callback) {
     console.log("GitHub could not be verified");
     console.log("GitHub Payload");
     console.log(JSON.stringify(body));
-    callback(null, {
+    return {
       statusCode: 403,
       body: "something is wrong, github secret does not match",
-    });
-    return;
+    };
   } else {
     console.log("GitHub is verified");
   }
@@ -180,19 +186,18 @@ function processEvent(event, callback) {
     // The installation_repositories event contains information about both additions and removals.
     console.log("Valid installation event ", deliveryId);
 
-    logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
+    await logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
 
     path += "workflows/github/install";
-    postEndpoint(path, body, deliveryId, (response) => {
-      const added = body.action === "added";
-      const repositories = (
-        added ? body.repositories_added : body.repositories_removed
-      ).map((repo) => repo.full_name);
-      const successMessage = `The GitHub app was successfully ${
-        added ? "installed" : "uninstalled"
-      } on repositories ${repositories}`;
-      handleCallback(response, successMessage, callback);
-    });
+    const response = await postEndpointAsync(path, body, deliveryId);
+    const added = body.action === "added";
+    const repositories = (
+      added ? body.repositories_added : body.repositories_removed
+    ).map((repo) => repo.full_name);
+    const successMessage = `The GitHub app was successfully ${
+      added ? "installed" : "uninstalled"
+    } on repositories ${repositories}`;
+    handleResponse(response, successMessage);
   } else if (githubEventType === "push") {
     /**
      * We only handle push events, of which there are many subtypes. Unfortunately, the only way to differentiate between them is to look
@@ -206,35 +211,33 @@ function processEvent(event, callback) {
       )
     ) {
       console.log("Event is not supported");
-      callback(null, {
+      return {
         statusCode: 200,
         body: "Currently, this lambda does not support this event type from GitHub.",
-      });
-      return;
+      };
     }
 
     // A push has been made for some repository (ignore pushes that are deletes)
     if (!body.deleted) {
       console.log("Valid push event ", deliveryId);
-      logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
+      await logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
 
       const repository = body.repository.full_name;
       const gitReference = body.ref;
 
       path += "workflows/github/release";
 
-      postEndpoint(path, body, deliveryId, (response) => {
-        const successMessage =
-          "The associated entries on Dockstore for repository " +
-          repository +
-          " with version " +
-          gitReference +
-          " have been updated";
-        handleCallback(response, successMessage, callback);
-      });
+      const response = await postEndpointAsync(path, body, deliveryId);
+      const successMessage =
+        "The associated entries on Dockstore for repository " +
+        repository +
+        " with version " +
+        gitReference +
+        " have been updated";
+      handleResponse(response, successMessage);
     } else {
       console.log("Valid push event (delete) ", deliveryId);
-      logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
+      await logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
       const repository = body.repository.full_name;
       const gitReference = body.ref;
       const username = body.sender.login;
@@ -242,40 +245,37 @@ function processEvent(event, callback) {
 
       path += "workflows/github";
 
-      deleteEndpoint(
+      const response = await deleteEndpointAsync(
         path,
         repository,
         gitReference,
         username,
         installationId,
-        deliveryId,
-        (response) => {
-          const successMessage =
-            "The associated versions on Dockstore for repository " +
-            repository +
-            " with version " +
-            gitReference +
-            " have been deleted";
-          handleCallback(response, successMessage, callback);
-        }
+        deliveryId
       );
+      const successMessage =
+        "The associated versions on Dockstore for repository " +
+        repository +
+        " with version " +
+        gitReference +
+        " have been deleted";
+      handleResponse(response, successMessage);
     }
   } else if (githubEventType === "release") {
-    handleReleaseEvent(githubEventType, body, deliveryId, path, callback);
+    await handleReleaseEvent(githubEventType, body, deliveryId, path);
   } else {
     console.log("Event " + githubEventType + " is not supported", deliveryId);
-    callback(null, {
+    return {
       statusCode: 200,
       body:
         "Currently, this lambda does not support the event type" +
         githubEventType +
         " from GitHub.",
-    });
-    return;
+    };
   }
 }
 
-function logPayloadToS3(eventType, body, deliveryId) {
+async function logPayloadToS3(eventType, body, deliveryId) {
   // If bucket name is not null (had to put this for the integration test)
   if (process.env.BUCKET_NAME) {
     const date = new Date();
@@ -296,7 +296,7 @@ function logPayloadToS3(eventType, body, deliveryId) {
       ContentType: "application/json",
     });
     try {
-      const response = client.send(command);
+      const response = await client.send(command);
       console.log(
         "Successfully uploaded payload to bucket. DeliveryID: ",
         deliveryId,
@@ -312,28 +312,25 @@ function logPayloadToS3(eventType, body, deliveryId) {
   }
 }
 
-// Handle response from Dockstore webservice
-function handleCallback(response, successMessage, callback) {
+// Handle response from Dockstore webservice, throws when Lambda should retry
+function handleResponse(response, successMessage) {
   console.log(response);
   if (response.statusCode < 400) {
     console.info(successMessage);
-    callback(null);
   } else if (response.statusCode < 500) {
     // Client error, don't retry
     console.info(
       `Error handling GitHub webhook, will not retry: ${response.statusCode} - ${response.statusMessage}`
     );
-    callback(null);
   } else {
     // Server error, retry
     console.info("Server error, retrying call");
-    callback({
-      statusCode: response.statusCode,
-      statusMessage: response.statusMessage,
-    });
+    throw new Error(
+      `Server error from Dockstore: ${response.statusCode} - ${response.statusMessage}`
+    );
   }
 }
 
-module.exports.handler = (event, context, callback) => {
-  processEvent(event, callback);
+module.exports.handler = async (event) => {
+  return processEvent(event);
 };
