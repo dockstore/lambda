@@ -301,6 +301,48 @@ describe("cloud-watch-to-slack handler", () => {
       },
     };
 
+    const describeResult = (tags) => ({
+      Reservations: [
+        { Instances: [{ InstanceId: "i-0123456789", Tags: tags }] },
+      ],
+    });
+
+    it("names the instance by its Name tag", async () => {
+      const posted = stubSlack();
+      spyOn(EC2Client.prototype, "send").and.resolveTo(
+        describeResult([
+          { Key: "env", Value: "prod" },
+          { Key: "Name", Value: "webservice-1" },
+        ])
+      );
+      const { error } = await invoke(loadHandler(), snsEvent(ssmEvent));
+      expect(error).toBeNull();
+      expect(posted[0].message.text).toContain(
+        "to target: webservice-1 (i-0123456789)"
+      );
+    });
+
+    it("names the instance by id when it has no Name tag", async () => {
+      const posted = stubSlack();
+      spyOn(EC2Client.prototype, "send").and.resolveTo(
+        describeResult([{ Key: "env", Value: "prod" }])
+      );
+      const { error } = await invoke(loadHandler(), snsEvent(ssmEvent));
+      expect(error).toBeNull();
+      expect(posted[0].message.text).toContain("to target: i-0123456789");
+      expect(posted[0].message.text).not.toContain("(i-0123456789)");
+    });
+
+    it("names the instance by id when it has no tags at all", async () => {
+      const posted = stubSlack();
+      spyOn(EC2Client.prototype, "send").and.resolveTo(
+        describeResult(undefined)
+      );
+      const { error } = await invoke(loadHandler(), snsEvent(ssmEvent));
+      expect(error).toBeNull();
+      expect(posted[0].message.text).toContain("to target: i-0123456789");
+    });
+
     it("still posts the message, naming the instance by id, when the lookup fails", async () => {
       const posted = stubSlack();
       const describe = spyOn(EC2Client.prototype, "send").and.rejectWith(

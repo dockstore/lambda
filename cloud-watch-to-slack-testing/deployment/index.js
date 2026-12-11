@@ -39,8 +39,8 @@ async function instanceName(instanceId) {
   });
   try {
     const result = await client.send(command); // Throws if the instance is not found
-    const instance = result.Reservations[0].Instances; // Safe to assume, as previous line would have thrown
-    const tagInstanceNameKey = instance.Tags.find((tag) => "Name" === tag.Key);
+    const instance = result.Reservations[0].Instances[0]; // Safe to assume, as previous line would have thrown
+    const tagInstanceNameKey = instance.Tags?.find((tag) => "Name" === tag.Key);
     return tagInstanceNameKey?.Value || null;
   } catch (e) {
     console.error("Error describing instance", e);
