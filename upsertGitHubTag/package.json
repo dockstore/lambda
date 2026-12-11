@@ -1,0 +1,11 @@
+{
+  "name": "upsertGitHubTag",
+  "version": "1.0.0",
+  "description": "Relays GitHub webhook events from SQS to the Dockstore webservice",
+  "private": true,
+  "repository": "https://github.com/dockstore/lambda",
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0"
+  }
+}
