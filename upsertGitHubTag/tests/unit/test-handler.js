@@ -228,6 +228,16 @@ describe("upsertGitHubTag handler", () => {
       expect(calls[0].url.href).toBe(API_URL + "workflows/github/install");
     });
 
+    it("does not retry an installation event without a repository list", async () => {
+      // A retry would send the webservice the same event again
+      const calls = stubWebservice(200);
+      const { error } = await invoke(
+        sqsEvent("installation_repositories", { action: "removed" })
+      );
+      expect(error).toBeNull();
+      expect(calls.length).toBe(1);
+    });
+
     it("handles removed repositories", async () => {
       const calls = stubWebservice(200);
       const body = {

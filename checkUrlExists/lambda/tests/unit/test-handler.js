@@ -1,5 +1,6 @@
 "use strict";
 
+const ftp = require("basic-ftp");
 const app = require("../../index.js");
 var event, context;
 
@@ -41,6 +42,42 @@ describe("Tests index", function () {
   });
   it("handles a string that is not a URL", async () => {
     await setupTest("not a url", false);
+  });
+  it("handles a request without any query string", async () => {
+    // API Gateway sends null when there is no query string
+    const result = await app.lambdaHandler({ queryStringParameters: null });
+    expect(result.statusCode).toBe(200);
+    expect(JSON.parse(result.body).message).toBe(false);
+  });
+
+  describe("ftp options", function () {
+    let access, size;
+    beforeEach(function () {
+      access = spyOn(ftp.Client.prototype, "access").and.resolveTo({});
+      size = spyOn(ftp.Client.prototype, "size").and.resolveTo(10);
+      spyOn(ftp.Client.prototype, "close");
+    });
+    it("passes the host without the port, and the port separately", async () => {
+      await setupTest("ftp://example.org:2121/dir/file.txt?x=1", true);
+      expect(access).toHaveBeenCalledOnceWith({
+        host: "example.org",
+        secure: false,
+        port: "2121",
+      });
+      expect(size).toHaveBeenCalledOnceWith("/dir/file.txt?x=1");
+    });
+    it("uses a secure connection for sftp and no port when there is none", async () => {
+      await setupTest("sftp://example.org/file.txt", true);
+      expect(access).toHaveBeenCalledOnceWith({
+        host: "example.org",
+        secure: true,
+      });
+      expect(size).toHaveBeenCalledOnceWith("/file.txt");
+    });
+    it("reports a file of size 0 as not found", async () => {
+      size.and.resolveTo(0);
+      await setupTest("ftp://example.org/empty.txt", false);
+    });
   });
 });
 

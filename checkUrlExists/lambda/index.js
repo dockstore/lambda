@@ -23,7 +23,7 @@ const HTTPS_PROTOCOL = "https:";
  *
  */
 exports.lambdaHandler = async function (event) {
-  const url = event.queryStringParameters.url;
+  const url = event.queryStringParameters?.url;
   return checkUrl(url);
 };
 
