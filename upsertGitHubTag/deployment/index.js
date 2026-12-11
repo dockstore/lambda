@@ -49,6 +49,16 @@ function sendRequest(requestUrl, options, body, useBodyAsMessage) {
         bodyString += chunk.toString();
       });
 
+      // Without these, a connection that drops mid-response would leave the promise pending forever
+      res.on("error", reject);
+      res.on("close", function () {
+        if (!res.complete) {
+          reject(
+            new Error("Connection closed before the response was complete")
+          );
+        }
+      });
+
       res.on("end", function () {
         // If content-type is text/plain, the body contains the message, else the message is found in the JSON object
         const contentType = res.headers["content-type"];

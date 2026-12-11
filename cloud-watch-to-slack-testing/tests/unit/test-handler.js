@@ -77,7 +77,13 @@ describe("cloud-watch-to-slack handler", () => {
   });
 
   afterEach(() => {
-    process.env = savedEnv;
+    // Restore in place, because replacing process.env would leak a plain object into other specs
+    Object.keys(process.env).forEach((key) => {
+      if (!(key in savedEnv)) {
+        delete process.env[key];
+      }
+    });
+    Object.assign(process.env, savedEnv);
   });
 
   describe("posting to Slack", () => {
@@ -112,6 +118,24 @@ describe("cloud-watch-to-slack handler", () => {
 
     it("asks for a retry when Slack returns a server error", async () => {
       stubSlack(500, "Internal Server Error");
+      const { error } = await invoke(loadHandler(), snsEvent("hello"));
+      expect(error).toBeTruthy();
+    });
+
+    it("asks for a retry when the connection drops during the response", async () => {
+      spyOn(https, "request").and.callFake((url, options, onResponse) => ({
+        on: () => {},
+        write: () => {},
+        end: () => {
+          const res = new EventEmitter();
+          res.statusCode = 200;
+          res.setEncoding = () => {};
+          onResponse(res);
+          res.emit("data", "partial");
+          res.complete = false;
+          res.emit("close");
+        },
+      }));
       const { error } = await invoke(loadHandler(), snsEvent("hello"));
       expect(error).toBeTruthy();
     });

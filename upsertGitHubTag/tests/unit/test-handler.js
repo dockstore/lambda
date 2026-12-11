@@ -79,6 +79,23 @@ function stubWebservice(statusCode, statusMessage = "OK", headers = {}) {
   return calls;
 }
 
+// Replaces https.request with a response that is cut off before it is complete
+function stubDroppedResponse() {
+  spyOn(https, "request").and.callFake((url, options, onResponse) => ({
+    on: () => {},
+    write: () => {},
+    end: () => {
+      const res = new EventEmitter();
+      res.statusCode = 200;
+      res.headers = {};
+      onResponse(res);
+      res.emit("data", Buffer.from("partial"));
+      res.complete = false;
+      res.emit("close");
+    },
+  }));
+}
+
 // Replaces https.request with a request that fails to connect
 function stubNetworkError() {
   spyOn(https, "request").and.callFake(() => {
@@ -109,7 +126,13 @@ describe("upsertGitHubTag handler", () => {
   });
 
   afterEach(() => {
-    process.env = savedEnv;
+    // Restore in place, because replacing process.env would leak a plain object into other specs
+    Object.keys(process.env).forEach((key) => {
+      if (!(key in savedEnv)) {
+        delete process.env[key];
+      }
+    });
+    Object.assign(process.env, savedEnv);
   });
 
   describe("push events", () => {
@@ -133,6 +156,12 @@ describe("upsertGitHubTag handler", () => {
 
     it("asks for a retry when the webservice returns a server error", async () => {
       stubWebservice(503, "Service Unavailable");
+      const { error } = await invoke(sqsEvent("push", pushBody));
+      expect(error).toBeTruthy();
+    });
+
+    it("asks for a retry when the connection drops during the response", async () => {
+      stubDroppedResponse();
       const { error } = await invoke(sqsEvent("push", pushBody));
       expect(error).toBeTruthy();
     });
