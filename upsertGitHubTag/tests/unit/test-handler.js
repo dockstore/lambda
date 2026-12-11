@@ -10,22 +10,14 @@ const SECRET = "test-secret";
 const API_URL = "https://dockstore.test/api/";
 const DELIVERY_ID = "delivery-1";
 
-// Invokes the handler and reports how it finished, whether it uses a callback or returns a promise.
-// error is set when the handler asks Lambda to retry (callback with an error, or a rejected promise).
-function invoke(event) {
-  return new Promise((resolve) => {
-    const finish = (error, result) => resolve({ error: error || null, result });
-    if (app.handler.length >= 3) {
-      app.handler(event, {}, finish);
-    } else {
-      Promise.resolve()
-        .then(() => app.handler(event, {}))
-        .then(
-          (result) => finish(null, result),
-          (error) => finish(error)
-        );
-    }
-  });
+// Invokes the handler and reports how it finished.
+// error is set when the handler asks Lambda to retry, by rejecting.
+async function invoke(event) {
+  try {
+    return { error: null, result: await app.handler(event, {}) };
+  } catch (error) {
+    return { error };
+  }
 }
 
 function sign(payload, secret = SECRET) {
@@ -62,10 +54,16 @@ const pushBody = {
 // Replaces https.request, recording the calls and answering with the given response
 function stubWebservice(statusCode, statusMessage = "OK", headers = {}) {
   const calls = [];
-  spyOn(https, "request").and.callFake((options, onResponse) => {
-    const call = { options, written: [] };
+  spyOn(https, "request").and.callFake((url, options, onResponse) => {
+    const call = {
+      url,
+      method: options.method,
+      headers: options.headers,
+      written: [],
+    };
     calls.push(call);
-    const req = {
+    return {
+      on: () => {},
       write: (chunk) => call.written.push(chunk),
       end: () => {
         const res = new EventEmitter();
@@ -77,9 +75,24 @@ function stubWebservice(statusCode, statusMessage = "OK", headers = {}) {
         res.emit("end");
       },
     };
-    return req;
   });
   return calls;
+}
+
+// Replaces https.request with a request that fails to connect
+function stubNetworkError() {
+  spyOn(https, "request").and.callFake(() => {
+    let onError;
+    return {
+      on: (event, listener) => {
+        if (event === "error") {
+          onError = listener;
+        }
+      },
+      write: () => {},
+      end: () => onError(new Error("connect ECONNREFUSED")),
+    };
+  });
 }
 
 describe("upsertGitHubTag handler", () => {
@@ -105,11 +118,10 @@ describe("upsertGitHubTag handler", () => {
       const { error } = await invoke(sqsEvent("push", pushBody));
       expect(error).toBeNull();
       expect(calls.length).toBe(1);
-      const options = calls[0].options;
-      expect(options.method).toBe("POST");
-      expect(options.href).toBe(API_URL + "workflows/github/release");
-      expect(options.headers.Authorization).toBe("Bearer dockstore-token");
-      expect(options.headers["X-GitHub-Delivery"]).toBe(DELIVERY_ID);
+      expect(calls[0].method).toBe("POST");
+      expect(calls[0].url.href).toBe(API_URL + "workflows/github/release");
+      expect(calls[0].headers.Authorization).toBe("Bearer dockstore-token");
+      expect(calls[0].headers["X-GitHub-Delivery"]).toBe(DELIVERY_ID);
       expect(JSON.parse(calls[0].written.join(""))).toEqual(pushBody);
     });
 
@@ -125,6 +137,12 @@ describe("upsertGitHubTag handler", () => {
       expect(error).toBeTruthy();
     });
 
+    it("asks for a retry when the webservice cannot be reached", async () => {
+      stubNetworkError();
+      const { error } = await invoke(sqsEvent("push", pushBody));
+      expect(error).toBeTruthy();
+    });
+
     it("sends a delete request with query parameters for a branch deletion", async () => {
       const calls = stubWebservice(200);
       const body = {
@@ -136,10 +154,9 @@ describe("upsertGitHubTag handler", () => {
       const { error } = await invoke(sqsEvent("push", body));
       expect(error).toBeNull();
       expect(calls.length).toBe(1);
-      const options = calls[0].options;
-      expect(options.method).toBe("DELETE");
-      expect(options.pathname).toBe("/api/workflows/github");
-      const query = new URLSearchParams(options.search);
+      expect(calls[0].method).toBe("DELETE");
+      expect(calls[0].url.pathname).toBe("/api/workflows/github");
+      const query = calls[0].url.searchParams;
       expect(query.get("gitReference")).toBe("refs/heads/main");
       expect(query.get("repository")).toBe("dockstore/test");
       expect(query.get("username")).toBe("someone");
@@ -164,7 +181,7 @@ describe("upsertGitHubTag handler", () => {
         sqsEvent("release", { action: "published" })
       );
       expect(error).toBeNull();
-      expect(calls[0].options.href).toBe(
+      expect(calls[0].url.href).toBe(
         API_URL + "workflows/github/taggedrelease"
       );
     });
@@ -179,7 +196,7 @@ describe("upsertGitHubTag handler", () => {
         sqsEvent("installation_repositories", body)
       );
       expect(error).toBeNull();
-      expect(calls[0].options.href).toBe(API_URL + "workflows/github/install");
+      expect(calls[0].url.href).toBe(API_URL + "workflows/github/install");
     });
 
     it("handles removed repositories", async () => {
@@ -210,7 +227,7 @@ describe("upsertGitHubTag handler", () => {
       });
       const { error } = await invoke(event);
       expect(error).toBeNull();
-      const deliveryId = calls[0].options.headers["X-GitHub-Delivery"];
+      const deliveryId = calls[0].headers["X-GitHub-Delivery"];
       expect(deliveryId).toMatch(/^[0-9a-f-]{36}$/);
     });
   });
@@ -255,6 +272,30 @@ describe("upsertGitHubTag handler", () => {
         eventType: "push",
         body: pushBody,
       });
+    });
+
+    it("still handles the event when writing to S3 fails", async () => {
+      process.env.BUCKET_NAME = "payload-bucket";
+      spyOn(S3Client.prototype, "send").and.rejectWith(
+        new Error("Access Denied")
+      );
+      const calls = stubWebservice(200);
+      const { error } = await invoke(sqsEvent("push", pushBody));
+      expect(error).toBeNull();
+      expect(calls.length).toBe(1);
+    });
+
+    it("waits for the S3 write to finish before returning", async () => {
+      process.env.BUCKET_NAME = "payload-bucket";
+      let written = false;
+      spyOn(S3Client.prototype, "send").and.callFake(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        written = true;
+        return {};
+      });
+      stubWebservice(200);
+      await invoke(sqsEvent("push", pushBody));
+      expect(written).toBe(true);
     });
 
     it("does not touch S3 when no bucket is configured", async () => {
