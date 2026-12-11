@@ -30,7 +30,7 @@ const snsTopicToSlackChannel = JSON.parse(process.env.snsTopicToSlackChannel);
 /**
  * If the instanceId exists and has a tag whose key is "Name", returns that tag's value, otherwise returns null.
  * @param instanceId
- * @returns {Promise<void>}
+ * @returns {Promise<string|null>}
  */
 async function instanceName(instanceId) {
   const client = new EC2Client();
@@ -82,6 +82,15 @@ function postMessage(message) {
       const chunks = [];
       res.setEncoding("utf8");
       res.on("data", (chunk) => chunks.push(chunk));
+      // Without these, a connection that drops mid-response would leave the promise pending forever
+      res.on("error", reject);
+      res.on("close", () => {
+        if (!res.complete) {
+          reject(
+            new Error("Connection closed before the response was complete")
+          );
+        }
+      });
       res.on("end", () => {
         resolve({
           body: chunks.join(""),
