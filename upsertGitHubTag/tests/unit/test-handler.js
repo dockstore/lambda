@@ -245,6 +245,37 @@ describe("upsertGitHubTag handler", () => {
       expect(calls.length).toBe(0);
     });
 
+    it("rejects a signature of a different length, without retrying", async () => {
+      const calls = stubWebservice(200);
+      const event = sqsEvent("push", pushBody, {
+        "X-Hub-Signature": "sha1=abc",
+      });
+      const { error, result } = await invoke(event);
+      expect(error).toBeNull();
+      expect(result.statusCode).toBe(403);
+      expect(calls.length).toBe(0);
+    });
+
+    it("rejects a payload without a signature, without retrying", async () => {
+      const calls = stubWebservice(200);
+      const event = sqsEvent("push", pushBody, {
+        "X-Hub-Signature": undefined,
+      });
+      const { error, result } = await invoke(event);
+      expect(error).toBeNull();
+      expect(result.statusCode).toBe(403);
+      expect(calls.length).toBe(0);
+    });
+
+    it("rejects a payload without a user agent, without retrying", async () => {
+      const calls = stubWebservice(200);
+      const event = sqsEvent("push", pushBody, { "user-agent": undefined });
+      const { error, result } = await invoke(event);
+      expect(error).toBeNull();
+      expect(result.statusCode).toBe(403);
+      expect(calls.length).toBe(0);
+    });
+
     it("rejects a payload that does not come from GitHub, without retrying", async () => {
       const calls = stubWebservice(200);
       const event = sqsEvent("push", pushBody, { "user-agent": "curl/8.0" });

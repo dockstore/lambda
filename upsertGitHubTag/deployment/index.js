@@ -10,20 +10,27 @@ const client = new S3Client({});
 
 // Verification function to check if it is actually GitHub who is POSTing here
 const verifyGitHub = (req, payload) => {
-  if (!req["user-agent"].includes("GitHub-Hookshot")) {
+  const userAgent = req["user-agent"];
+  if (!userAgent || !userAgent.includes("GitHub-Hookshot")) {
+    return false;
+  }
+  const theirSignature = req["X-Hub-Signature"];
+  if (typeof theirSignature !== "string") {
     return false;
   }
   // Compare their hmac signature to our hmac signature
   // (hmac = hash-based message authentication code)
-  const theirSignature = req["X-Hub-Signature"];
   const secret = process.env.SECRET_TOKEN;
   const ourSignature = `sha1=${crypto
     .createHmac("sha1", secret)
     .update(payload)
     .digest("hex")}`;
-  return crypto.timingSafeEqual(
-    Buffer.from(theirSignature),
-    Buffer.from(ourSignature)
+  const theirBuffer = Buffer.from(theirSignature);
+  const ourBuffer = Buffer.from(ourSignature);
+  // timingSafeEqual throws if the lengths differ
+  return (
+    theirBuffer.length === ourBuffer.length &&
+    crypto.timingSafeEqual(theirBuffer, ourBuffer)
   );
 };
 
