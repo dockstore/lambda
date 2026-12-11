@@ -1,7 +1,6 @@
 "use strict";
 const { PutObjectCommand, S3Client } = require("@aws-sdk/client-s3");
 
-const url = require("url");
 const https = require("https");
 const http = require("http");
 const crypto = require("crypto");
@@ -32,47 +31,57 @@ function getProtocol(url) {
   return url.protocol === "http:" ? http : https;
 }
 
-// Makes a POST request to the given path
-function postEndpoint(path, postBody, deliveryId, callback) {
-  console.log("POST " + path);
-  console.log(postBody);
+// Sends a request and resolves with the status of the response once it has been fully read.
+// If useBodyAsMessage is true and the response is text/plain, the status message is the body of the response.
+function sendRequest(requestUrl, options, body, useBodyAsMessage) {
+  return new Promise((resolve, reject) => {
+    const req = getProtocol(requestUrl).request(requestUrl, options, (res) => {
+      let bodyString = "";
 
-  const options = url.parse(path);
-  options.method = "POST";
-  options.headers = {
-    "Content-Type": "application/json",
-    Authorization: "Bearer " + process.env.DOCKSTORE_TOKEN,
-    "User-Agent": LAMBDA_USER_AGENT,
-    "X-GitHub-Delivery": deliveryId,
-  };
+      res.on("data", function (chunk) {
+        bodyString += chunk.toString();
+      });
 
-  const req = getProtocol(options).request(options, (res) => {
-    var chunks = [];
-    var bodyString = "";
-
-    res.on("data", function (chunk) {
-      chunks.push(chunk);
-      bodyString += chunk.toString();
-    });
-
-    res.on("end", function () {
-      if (callback) {
+      res.on("end", function () {
         // If content-type is text/plain, the body contains the message, else the message is found in the JSON object
-        var contentType = res.headers["content-type"];
-        var responseMessage =
-          contentType && contentType.includes("text/plain")
+        const contentType = res.headers["content-type"];
+        const responseMessage =
+          useBodyAsMessage && contentType && contentType.includes("text/plain")
             ? bodyString
             : res.statusMessage;
-        callback({
+        resolve({
           statusCode: res.statusCode,
           statusMessage: responseMessage,
         });
-      }
+      });
     });
-    return res;
+    req.on("error", reject);
+    if (body !== undefined) {
+      req.write(body);
+    }
+    req.end();
   });
-  req.write(JSON.stringify(postBody));
-  req.end();
+}
+
+// Makes a POST request to the given path
+function postEndpoint(path, postBody, deliveryId) {
+  console.log("POST " + path);
+  console.log(postBody);
+
+  return sendRequest(
+    new URL(path),
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + process.env.DOCKSTORE_TOKEN,
+        "User-Agent": LAMBDA_USER_AGENT,
+        "X-GitHub-Delivery": deliveryId,
+      },
+    },
+    JSON.stringify(postBody),
+    true
+  );
 }
 
 // Makes a DELETE request to the given path
@@ -82,8 +91,7 @@ function deleteEndpoint(
   reference,
   username,
   installationId,
-  deliveryId,
-  callback
+  deliveryId
 ) {
   console.log("DELETE " + path);
 
@@ -93,44 +101,32 @@ function deleteEndpoint(
   urlWithParams.searchParams.append("username", username);
   urlWithParams.searchParams.append("installationId", installationId);
 
-  const options = url.parse(urlWithParams.href);
-  options.method = "DELETE";
-  options.headers = {
-    Authorization: "Bearer " + process.env.DOCKSTORE_TOKEN,
-    "User-Agent": LAMBDA_USER_AGENT,
-    "X-GitHub-Delivery": deliveryId,
-  };
-
-  const req = getProtocol(options).request(options, (res) => {
-    var chunks = [];
-
-    res.on("data", function (chunk) {
-      chunks.push(chunk);
-    });
-
-    res.on("end", function () {
-      if (callback) {
-        callback({
-          statusCode: res.statusCode,
-          statusMessage: res.statusMessage,
-        });
-      }
-    });
-  });
-  req.end();
+  return sendRequest(
+    urlWithParams,
+    {
+      method: "DELETE",
+      headers: {
+        Authorization: "Bearer " + process.env.DOCKSTORE_TOKEN,
+        "User-Agent": LAMBDA_USER_AGENT,
+        "X-GitHub-Delivery": deliveryId,
+      },
+    },
+    undefined,
+    false
+  );
 }
 
-function handleReleaseEvent(githubEventType, body, deliveryId, path, callback) {
+async function handleReleaseEvent(githubEventType, body, deliveryId, path) {
   console.log("Valid release event ", deliveryId);
   const fullPath = path + "workflows/github/taggedrelease";
-  logPayloadToS3(githubEventType, body, deliveryId);
-  postEndpoint(fullPath, body, deliveryId, (response) => {
-    handleCallback(response, "", callback);
-  });
+  await logPayloadToS3(githubEventType, body, deliveryId);
+  const response = await postEndpoint(fullPath, body, deliveryId);
+  handleResponse(response, "");
 }
 
-// Performs an action based on the event type (action)
-function processEvent(event, callback) {
+// Performs an action based on the event type (action).
+// Returns normally when the event was handled or should not be retried, and throws when Lambda should retry
+async function processEvent(event) {
   // Usually returns array of records, however it is fixed to only return 1 record
   console.log(JSON.stringify(event));
   var loneEvent = event.Records[0];
@@ -150,11 +146,10 @@ function processEvent(event, callback) {
     console.log("GitHub could not be verified");
     console.log("GitHub Payload");
     console.log(JSON.stringify(body));
-    callback(null, {
+    return {
       statusCode: 403,
       body: "something is wrong, github secret does not match",
-    });
-    return;
+    };
   } else {
     console.log("GitHub is verified");
   }
@@ -180,19 +175,18 @@ function processEvent(event, callback) {
     // The installation_repositories event contains information about both additions and removals.
     console.log("Valid installation event ", deliveryId);
 
-    logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
+    await logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
 
     path += "workflows/github/install";
-    postEndpoint(path, body, deliveryId, (response) => {
-      const added = body.action === "added";
-      const repositories = (
-        added ? body.repositories_added : body.repositories_removed
-      ).map((repo) => repo.full_name);
-      const successMessage = `The GitHub app was successfully ${
-        added ? "installed" : "uninstalled"
-      } on repositories ${repositories}`;
-      handleCallback(response, successMessage, callback);
-    });
+    const response = await postEndpoint(path, body, deliveryId);
+    const added = body.action === "added";
+    const repositories = (
+      added ? body.repositories_added : body.repositories_removed
+    ).map((repo) => repo.full_name);
+    const successMessage = `The GitHub app was successfully ${
+      added ? "installed" : "uninstalled"
+    } on repositories ${repositories}`;
+    handleResponse(response, successMessage);
   } else if (githubEventType === "push") {
     /**
      * We only handle push events, of which there are many subtypes. Unfortunately, the only way to differentiate between them is to look
@@ -206,35 +200,33 @@ function processEvent(event, callback) {
       )
     ) {
       console.log("Event is not supported");
-      callback(null, {
+      return {
         statusCode: 200,
         body: "Currently, this lambda does not support this event type from GitHub.",
-      });
-      return;
+      };
     }
 
     // A push has been made for some repository (ignore pushes that are deletes)
     if (!body.deleted) {
       console.log("Valid push event ", deliveryId);
-      logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
+      await logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
 
       const repository = body.repository.full_name;
       const gitReference = body.ref;
 
       path += "workflows/github/release";
 
-      postEndpoint(path, body, deliveryId, (response) => {
-        const successMessage =
-          "The associated entries on Dockstore for repository " +
-          repository +
-          " with version " +
-          gitReference +
-          " have been updated";
-        handleCallback(response, successMessage, callback);
-      });
+      const response = await postEndpoint(path, body, deliveryId);
+      const successMessage =
+        "The associated entries on Dockstore for repository " +
+        repository +
+        " with version " +
+        gitReference +
+        " have been updated";
+      handleResponse(response, successMessage);
     } else {
       console.log("Valid push event (delete) ", deliveryId);
-      logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
+      await logPayloadToS3(githubEventType, body, deliveryId); //upload event to S3
       const repository = body.repository.full_name;
       const gitReference = body.ref;
       const username = body.sender.login;
@@ -242,40 +234,38 @@ function processEvent(event, callback) {
 
       path += "workflows/github";
 
-      deleteEndpoint(
+      const response = await deleteEndpoint(
         path,
         repository,
         gitReference,
         username,
         installationId,
-        deliveryId,
-        (response) => {
-          const successMessage =
-            "The associated versions on Dockstore for repository " +
-            repository +
-            " with version " +
-            gitReference +
-            " have been deleted";
-          handleCallback(response, successMessage, callback);
-        }
+        deliveryId
       );
+      const successMessage =
+        "The associated versions on Dockstore for repository " +
+        repository +
+        " with version " +
+        gitReference +
+        " have been deleted";
+      handleResponse(response, successMessage);
     }
   } else if (githubEventType === "release") {
-    handleReleaseEvent(githubEventType, body, deliveryId, path, callback);
+    await handleReleaseEvent(githubEventType, body, deliveryId, path);
   } else {
     console.log("Event " + githubEventType + " is not supported", deliveryId);
-    callback(null, {
+    return {
       statusCode: 200,
       body:
         "Currently, this lambda does not support the event type" +
         githubEventType +
         " from GitHub.",
-    });
-    return;
+    };
   }
 }
 
-function logPayloadToS3(eventType, body, deliveryId) {
+// Failing to log the payload must not fail the event, so errors are only logged
+async function logPayloadToS3(eventType, body, deliveryId) {
   // If bucket name is not null (had to put this for the integration test)
   if (process.env.BUCKET_NAME) {
     const date = new Date();
@@ -296,7 +286,7 @@ function logPayloadToS3(eventType, body, deliveryId) {
       ContentType: "application/json",
     });
     try {
-      const response = client.send(command);
+      const response = await client.send(command);
       console.log(
         "Successfully uploaded payload to bucket. DeliveryID: ",
         deliveryId,
@@ -312,28 +302,25 @@ function logPayloadToS3(eventType, body, deliveryId) {
   }
 }
 
-// Handle response from Dockstore webservice
-function handleCallback(response, successMessage, callback) {
+// Handle response from Dockstore webservice. Throws if the call should be retried
+function handleResponse(response, successMessage) {
   console.log(response);
   if (response.statusCode < 400) {
     console.info(successMessage);
-    callback(null);
   } else if (response.statusCode < 500) {
     // Client error, don't retry
     console.info(
       `Error handling GitHub webhook, will not retry: ${response.statusCode} - ${response.statusMessage}`
     );
-    callback(null);
   } else {
     // Server error, retry
     console.info("Server error, retrying call");
-    callback({
-      statusCode: response.statusCode,
-      statusMessage: response.statusMessage,
-    });
+    throw new Error(
+      `Server error from Dockstore: ${response.statusCode} - ${response.statusMessage}`
+    );
   }
 }
 
-module.exports.handler = (event, context, callback) => {
-  processEvent(event, callback);
+module.exports.handler = async (event) => {
+  return processEvent(event);
 };
