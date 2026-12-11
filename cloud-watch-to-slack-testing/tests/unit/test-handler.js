@@ -21,22 +21,14 @@ function loadHandler(env = TEST_ENV) {
   return require(HANDLER_PATH).handler;
 }
 
-// Invokes the handler and reports how it finished, whether it uses a callback or returns a promise.
-// error is set when the handler asks Lambda to retry (callback with an error, or a rejected promise).
-function invoke(handler, event) {
-  return new Promise((resolve) => {
-    const finish = (error, result) => resolve({ error: error || null, result });
-    if (handler.length >= 3) {
-      handler(event, {}, finish);
-    } else {
-      Promise.resolve()
-        .then(() => handler(event, {}))
-        .then(
-          (result) => finish(null, result),
-          (error) => finish(error)
-        );
-    }
-  });
+// Invokes the handler and reports how it finished.
+// error is set when the handler asks Lambda to retry, by rejecting.
+async function invoke(handler, event) {
+  try {
+    return { error: null, result: await handler(event, {}) };
+  } catch (error) {
+    return { error };
+  }
 }
 
 function snsEvent(message, topicName = "unmapped-topic") {
@@ -56,12 +48,13 @@ function snsEvent(message, topicName = "unmapped-topic") {
 // Replaces https.request, recording the posted Slack messages and answering with the given status
 function stubSlack(statusCode = 200, statusMessage = "OK") {
   const posted = [];
-  spyOn(https, "request").and.callFake((options, onResponse) => {
-    const call = { options, body: "" };
-    const req = {
-      write: (chunk) => (call.body += chunk),
+  spyOn(https, "request").and.callFake((url, options, onResponse) => {
+    let body = "";
+    return {
+      on: () => {},
+      write: (chunk) => (body += chunk),
       end: () => {
-        posted.push({ options, message: JSON.parse(call.body) });
+        posted.push({ url, options, message: JSON.parse(body) });
         const res = new EventEmitter();
         res.statusCode = statusCode;
         res.statusMessage = statusMessage;
@@ -71,7 +64,6 @@ function stubSlack(statusCode = 200, statusMessage = "OK") {
         res.emit("end");
       },
     };
-    return req;
   });
   return posted;
 }
@@ -94,8 +86,8 @@ describe("cloud-watch-to-slack handler", () => {
       const { error } = await invoke(loadHandler(), snsEvent("hello"));
       expect(error).toBeNull();
       expect(posted.length).toBe(1);
-      expect(posted[0].options.hostname).toBe("hooks.slack.test");
-      expect(posted[0].options.path).toBe("/services/abc123");
+      expect(posted[0].url.hostname).toBe("hooks.slack.test");
+      expect(posted[0].url.pathname).toBe("/services/abc123");
       expect(posted[0].options.method).toBe("POST");
       expect(posted[0].message.username).toBe("Dockstore test Notification");
     });
@@ -120,6 +112,23 @@ describe("cloud-watch-to-slack handler", () => {
 
     it("asks for a retry when Slack returns a server error", async () => {
       stubSlack(500, "Internal Server Error");
+      const { error } = await invoke(loadHandler(), snsEvent("hello"));
+      expect(error).toBeTruthy();
+    });
+
+    it("asks for a retry when Slack cannot be reached", async () => {
+      spyOn(https, "request").and.callFake(() => {
+        let onError;
+        return {
+          on: (event, listener) => {
+            if (event === "error") {
+              onError = listener;
+            }
+          },
+          write: () => {},
+          end: () => onError(new Error("getaddrinfo ENOTFOUND")),
+        };
+      });
       const { error } = await invoke(loadHandler(), snsEvent("hello"));
       expect(error).toBeTruthy();
     });
