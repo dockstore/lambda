@@ -197,8 +197,9 @@ async function processEvent(event) {
     path += "workflows/github/install";
     const response = await postEndpoint(path, body, deliveryId);
     const added = body.action === "added";
+    // The webservice has already been told at this point, so a missing list must not fail the event
     const repositories = (
-      added ? body.repositories_added : body.repositories_removed
+      (added ? body.repositories_added : body.repositories_removed) ?? []
     ).map((repo) => repo.full_name);
     const successMessage = `The GitHub app was successfully ${
       added ? "installed" : "uninstalled"
