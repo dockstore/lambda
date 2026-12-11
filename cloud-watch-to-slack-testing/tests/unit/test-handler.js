@@ -1,7 +1,7 @@
 "use strict";
 
-const https = require("https");
-const { EventEmitter } = require("events");
+const https = require("node:https");
+const { EventEmitter } = require("node:events");
 const { EC2Client } = require("@aws-sdk/client-ec2");
 
 const HANDLER_PATH = "../../deployment/index.js";
@@ -69,21 +69,8 @@ function stubSlack(statusCode = 200, statusMessage = "OK") {
 }
 
 describe("cloud-watch-to-slack handler", () => {
-  let savedEnv;
-
   beforeEach(() => {
-    savedEnv = { ...process.env };
     ["log", "info", "error"].forEach((name) => spyOn(console, name));
-  });
-
-  afterEach(() => {
-    // Restore in place, because replacing process.env would leak a plain object into other specs
-    Object.keys(process.env).forEach((key) => {
-      if (!(key in savedEnv)) {
-        delete process.env[key];
-      }
-    });
-    Object.assign(process.env, savedEnv);
   });
 
   describe("posting to Slack", () => {

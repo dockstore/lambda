@@ -1,8 +1,8 @@
 "use strict";
 
-const crypto = require("crypto");
-const https = require("https");
-const { EventEmitter } = require("events");
+const crypto = require("node:crypto");
+const https = require("node:https");
+const { EventEmitter } = require("node:events");
 const { S3Client } = require("@aws-sdk/client-s3");
 const app = require("../../deployment/index.js");
 
@@ -113,26 +113,13 @@ function stubNetworkError() {
 }
 
 describe("upsertGitHubTag handler", () => {
-  let savedEnv;
-
   beforeEach(() => {
-    savedEnv = { ...process.env };
     process.env.SECRET_TOKEN = SECRET;
     process.env.API_URL = API_URL;
     process.env.DOCKSTORE_TOKEN = "dockstore-token";
     delete process.env.BUCKET_NAME;
     // The handler logs the whole event
     ["log", "info", "error"].forEach((name) => spyOn(console, name));
-  });
-
-  afterEach(() => {
-    // Restore in place, because replacing process.env would leak a plain object into other specs
-    Object.keys(process.env).forEach((key) => {
-      if (!(key in savedEnv)) {
-        delete process.env[key];
-      }
-    });
-    Object.assign(process.env, savedEnv);
   });
 
   describe("push events", () => {
@@ -336,7 +323,7 @@ describe("upsertGitHubTag handler", () => {
       const input = send.calls.mostRecent().args[0].input;
       expect(input.Bucket).toBe("payload-bucket");
       expect(input.Key).toMatch(
-        new RegExp(`^\\d{4}-\\d{2}-\\d{2}/\\d{2}/${DELIVERY_ID}$`)
+        new RegExp(String.raw`^\d{4}-\d{2}-\d{2}/\d{2}/${DELIVERY_ID}$`)
       );
       expect(JSON.parse(input.Body)).toEqual({
         eventType: "push",
