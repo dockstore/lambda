@@ -17,7 +17,6 @@
  *
  */
 
-const https = require("https");
 const { EC2Client, DescribeInstancesCommand } = require("@aws-sdk/client-ec2");
 
 // The Slack URL to send the message to
@@ -66,43 +65,21 @@ async function constructMsgAndSendToSlack(
 }
 
 // Resolves with the response from Slack
-function postMessage(message) {
+async function postMessage(message) {
   const body = JSON.stringify(message);
   console.info("body is:" + body);
-  const options = {
+  const res = await fetch(new URL(hookUrl), {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Content-Length": Buffer.byteLength(body),
-    },
-  };
-
-  return new Promise((resolve, reject) => {
-    const postReq = https.request(new URL(hookUrl), options, (res) => {
-      const chunks = [];
-      res.setEncoding("utf8");
-      res.on("data", (chunk) => chunks.push(chunk));
-      // Without these, a connection that drops mid-response would leave the promise pending forever
-      res.on("error", reject);
-      res.on("close", () => {
-        if (!res.complete) {
-          reject(
-            new Error("Connection closed before the response was complete")
-          );
-        }
-      });
-      res.on("end", () => {
-        resolve({
-          body: chunks.join(""),
-          statusCode: res.statusCode,
-          statusMessage: res.statusMessage,
-        });
-      });
-    });
-    postReq.on("error", reject);
-    postReq.write(body);
-    postReq.end();
+    headers: { "Content-Type": "application/json" },
+    body,
+    redirect: "manual", // A redirect is returned as it is, not followed
   });
+  return {
+    // Rejects if the connection drops before the response is complete
+    body: await res.text(),
+    statusCode: res.status,
+    statusMessage: res.statusText,
+  };
 }
 
 // Throws if Lambda should retry

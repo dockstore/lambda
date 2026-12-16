@@ -1,7 +1,5 @@
 "use strict";
 
-const https = require("node:https");
-const { EventEmitter } = require("node:events");
 const { EC2Client } = require("@aws-sdk/client-ec2");
 
 const HANDLER_PATH = "../../deployment/index.js";
@@ -45,25 +43,15 @@ function snsEvent(message, topicName = "unmapped-topic") {
   };
 }
 
-// Replaces https.request, recording the posted Slack messages and answering with the given status
+// Replaces fetch, recording the posted Slack messages and answering with the given status
 function stubSlack(statusCode = 200, statusMessage = "OK") {
   const posted = [];
-  spyOn(https, "request").and.callFake((url, options, onResponse) => {
-    let body = "";
-    return {
-      on: () => {},
-      write: (chunk) => (body += chunk),
-      end: () => {
-        posted.push({ url, options, message: JSON.parse(body) });
-        const res = new EventEmitter();
-        res.statusCode = statusCode;
-        res.statusMessage = statusMessage;
-        res.setEncoding = () => {};
-        onResponse(res);
-        res.emit("data", "ok");
-        res.emit("end");
-      },
-    };
+  spyOn(globalThis, "fetch").and.callFake(async (url, options) => {
+    posted.push({ url, options, message: JSON.parse(options.body) });
+    return new Response("ok", {
+      status: statusCode,
+      statusText: statusMessage,
+    });
   });
   return posted;
 }
@@ -79,8 +67,8 @@ describe("cloud-watch-to-slack handler", () => {
       const { error } = await invoke(loadHandler(), snsEvent("hello"));
       expect(error).toBeNull();
       expect(posted.length).toBe(1);
-      expect(posted[0].url.hostname).toBe("hooks.slack.test");
-      expect(posted[0].url.pathname).toBe("/services/abc123");
+      expect(new URL(posted[0].url).hostname).toBe("hooks.slack.test");
+      expect(new URL(posted[0].url).pathname).toBe("/services/abc123");
       expect(posted[0].options.method).toBe("POST");
       expect(posted[0].message.username).toBe("Dockstore test Notification");
     });
@@ -110,38 +98,25 @@ describe("cloud-watch-to-slack handler", () => {
     });
 
     it("asks for a retry when the connection drops during the response", async () => {
-      spyOn(https, "request").and.callFake((url, options, onResponse) => ({
-        on: () => {},
-        write: () => {},
-        end: () => {
-          const res = new EventEmitter();
-          res.statusCode = 200;
-          res.setEncoding = () => {};
-          onResponse(res);
-          res.emit("data", "partial");
-          res.complete = false;
-          res.emit("close");
-        },
-      }));
+      spyOn(globalThis, "fetch").and.resolveTo({
+        status: 200,
+        statusText: "OK",
+        text: () => Promise.reject(new TypeError("terminated")),
+      });
       const { error } = await invoke(loadHandler(), snsEvent("hello"));
       expect(error).toBeTruthy();
     });
 
     it("asks for a retry when Slack cannot be reached", async () => {
-      spyOn(https, "request").and.callFake(() => {
-        let onError;
-        return {
-          on: (event, listener) => {
-            if (event === "error") {
-              onError = listener;
-            }
-          },
-          write: () => {},
-          end: () => onError(new Error("getaddrinfo ENOTFOUND")),
-        };
-      });
+      spyOn(globalThis, "fetch").and.rejectWith(new TypeError("fetch failed"));
       const { error } = await invoke(loadHandler(), snsEvent("hello"));
       expect(error).toBeTruthy();
+    });
+
+    it("does not follow redirects", async () => {
+      const posted = stubSlack();
+      await invoke(loadHandler(), snsEvent("hello"));
+      expect(posted[0].options.redirect).toBe("manual");
     });
 
     it("fails when the hook URL is not set", async () => {
