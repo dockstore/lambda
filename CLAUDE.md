@@ -8,11 +8,11 @@ A monorepo of small, independent AWS Lambda functions used by Dockstore ("backup
 
 | Directory | Runtime | Purpose |
 |---|---|---|
-| `checkUrlExists/` | Node 24 (`lambda/index.js`) | Checks a URL (http/https/ftp/sftp) is reachable; always returns 200, body is true/false |
+| `checkUrlExists/` | Node 26 (`lambda/index.js`) | Checks a URL (http/https/ftp/sftp) is reachable; always returns 200, body is true/false |
 | `cwlpack/` | Python 3.12 (`cwl_pack_function/app.py`) | Clones a git repo with pygit2 and packs a CWL descriptor with sbpack |
 | `wdl-parsing/` | Java 21 (`WDLParsingFunction`, Maven) | Parses WDL descriptors |
 | `nextflow-parsing/` | Java 21 (`NextflowParsingFunction`, Maven) | Parses Nextflow descriptors |
-| `cloud-watch-to-slack-testing/`, `upsertGitHubTag/` | Node 24-compatible, async handlers (`deployment/index.js`) | Not SAM; zipped and uploaded to S3 by CircleCI. The runtime is set outside this repo, in `dockstore-deploy`. `upsertGitHubTag` relays API Gateway -> SQS -> Lambda -> Dockstore webservice |
+| `cloud-watch-to-slack-testing/`, `upsertGitHubTag/` | Node 26-compatible, async handlers (`deployment/index.js`) | Not SAM; zipped and uploaded to S3 by CircleCI. The runtime is set outside this repo, in `dockstore-deploy`. `upsertGitHubTag` relays API Gateway -> SQS -> Lambda -> Dockstore webservice |
 
 ## Commands
 
@@ -42,7 +42,7 @@ SAM (from each function's directory): `sam build --use-container`; invoke with `
 ## Gotchas
 
 - Lambda runtimes and CI Python/Java versions must stay aligned (the pytest 9 Dependabot bump failed because CI was on Python 3.8). When changing a runtime, update the `template.yaml`, the workflow and the dependency pins together.
-- Node 24 Lambda runtimes do not support callback-style handlers (`(event, context, callback)`) and do not wait for promises that are still pending when the handler returns. Handlers must be `async`, await all their work, and throw to ask Lambda to retry.
+- Node 24 and later Lambda runtimes do not support callback-style handlers (`(event, context, callback)`) and do not wait for promises that are still pending when the handler returns. Handlers must be `async`, await all their work, and throw to ask Lambda to retry.
 - `upsertGitHubTag/deployment/` is deployed as-is by CDK in `dockstore-deploy`, so keep `package.json`, `node_modules` and tests outside the `deployment/` folders.
 - The `cwlpack` handler returns 400 when `git_url` or `descriptor_path` query parameters are missing, or when the descriptor is missing or invalid (sbpack can raise `SystemExit` on invalid CWL).
 
