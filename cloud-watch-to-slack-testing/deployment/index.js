@@ -310,7 +310,7 @@ async function processEvent(event) {
   try {
     message = JSON.parse(event.Records[0].Sns.Message);
     messageText = messageTextFromMessageObject(message);
-  } catch (e) {
+  } catch {
     message = event.Records[0].Sns.Message;
     messageText = message;
     console.log("Plain message received: " + messageText);
