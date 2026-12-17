@@ -141,7 +141,10 @@ commands:
           command: bash -i -c 'npm ci'
       - run:
           name: install individual lambda packages
-          command: bash -i -c 'npm --prefix checkUrlExists/lambda ci'
+          command: |
+            bash -i -c 'npm --prefix checkUrlExists/lambda ci --ignore-scripts'
+            bash -i -c 'npm --prefix upsertGitHubTag ci --ignore-scripts'
+            bash -i -c 'npm --prefix cloud-watch-to-slack-testing ci --ignore-scripts'
       - run:
           name: run unit tests
           command: bash -i -c 'npm run test'

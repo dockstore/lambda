@@ -5,6 +5,11 @@ module.exports = {
     node: true,
     jasmine: true,
   },
+  globals: {
+    // Built into Node 18+, which ESLint 7's "node" environment doesn't know about
+    fetch: "readonly",
+    Response: "readonly",
+  },
   extends: ["eslint:recommended", "prettier"],
   plugins: ["prettier"],
   parserOptions: {

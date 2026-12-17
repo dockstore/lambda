@@ -1,0 +1,11 @@
+{
+  "name": "cloud-watch-to-slack-testing",
+  "version": "1.0.0",
+  "description": "Relays CloudWatch, EventBridge and SNS notifications to Slack",
+  "private": true,
+  "repository": "https://github.com/dockstore/lambda",
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "@aws-sdk/client-ec2": "^3.1189.0"
+  }
+}
